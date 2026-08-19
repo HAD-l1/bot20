@@ -1,0 +1,248 @@
+import asyncio
+import json
+import logging
+import re
+from pathlib import Path
+from typing import Optional, Callable
+from urllib.parse import urlparse
+
+import aiohttp
+import httpx
+from bs4 import BeautifulSoup
+
+from config.settings import settings
+
+logger = logging.getLogger(__name__)
+
+
+class VioletScansDownloadError(Exception):
+    pass
+
+
+class VioletScansChapterNotFoundError(Exception):
+    pass
+
+
+class VioletScansInvalidURLError(Exception):
+    pass
+
+
+class VioletScansDownloader:
+    BASE_URL = "https://violetscans.org"
+    MANGA_DIR = "/comics"
+
+    def __init__(self):
+        self.headers = settings.HEADERS.copy()
+        self.headers["Referer"] = f"{self.BASE_URL}/"
+        self.max_concurrent = settings.MAX_CONCURRENT_DOWNLOADS
+        self.timeout = settings.DOWNLOAD_TIMEOUT
+
+    def _extract_slug(self, url: str) -> str:
+        url = url.strip().rstrip("/")
+        parsed = urlparse(url)
+        hostname = parsed.hostname or ""
+        if "violetscans" not in hostname:
+            raise VioletScansInvalidURLError(f"Not a valid VioletScans URL: {url}")
+        path_parts = [p for p in parsed.path.split("/") if p]
+        if len(path_parts) >= 2 and path_parts[0] == "comics":
+            return path_parts[1]
+        if path_parts:
+            return path_parts[-1]
+        raise VioletScansInvalidURLError(f"Cannot extract manga slug from URL: {url}")
+
+    async def _fetch_manga_page(self, slug: str) -> str:
+        url = f"{self.BASE_URL}{self.MANGA_DIR}/{slug}/"
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            try:
+                resp = await client.get(url, headers=self.headers)
+                resp.raise_for_status()
+                return resp.text
+            except httpx.HTTPStatusError as e:
+                raise VioletScansDownloadError(f"HTTP error: {e.response.status_code}")
+            except Exception as e:
+                raise VioletScansDownloadError(f"Failed to fetch manga page: {e}")
+
+    def _parse_title(self, html: str) -> str:
+        soup = BeautifulSoup(html, "html.parser")
+        title_el = soup.select_one("div.post-title h1, h1")
+        if title_el:
+            return re.sub(r'[<>:"/\\|?*]', "-", title_el.get_text(strip=True))
+        og = soup.select_one("meta[property='og:title']")
+        if og and og.get("content"):
+            return re.sub(r'[<>:"/\\|?*]', "-", og["content"])
+        return "Unknown"
+
+    async def _fetch_chapters(self, slug: str, html: str) -> list[dict]:
+        soup = BeautifulSoup(html, "html.parser")
+        chapters = []
+
+        for li in soup.select("#chapterlist li"):
+            if li.select_one("svg"):
+                continue
+            a_tag = li.select_one("a")
+            if not a_tag:
+                continue
+            href = a_tag.get("href", "")
+            if href.startswith("http"):
+                href = href.replace(self.BASE_URL, "")
+            if not href.startswith("/"):
+                href = f"/{href}"
+            name_el = li.select_one(".lch a, .chapternum")
+            name = name_el.get_text(strip=True) if name_el else ""
+            if not name:
+                name = a_tag.get_text(strip=True)
+            num_match = re.search(r"Chapter\s+(\d+(?:\.\d+)?)", name, re.IGNORECASE)
+            if not num_match:
+                num_match = re.search(r"(\d+(?:\.\d+)?)", name)
+            ch_num = float(num_match.group(1)) if num_match else 0
+            chapters.append({"url": href, "name": name or f"Chapter {ch_num}", "number": ch_num})
+
+        if chapters:
+            return chapters
+
+        for a_tag in soup.select("div.bxcl li a, div.cl li a, ul li:has(div.chbox) a"):
+            href = a_tag.get("href", "")
+            if href.startswith("http"):
+                href = href.replace(self.BASE_URL, "")
+            if not href.startswith("/"):
+                href = f"/{href}"
+            name = a_tag.get_text(strip=True)
+            num_match = re.search(r"Chapter\s+(\d+(?:\.\d+)?)", name, re.IGNORECASE)
+            if not num_match:
+                num_match = re.search(r"(\d+(?:\.\d+)?)", name)
+            ch_num = float(num_match.group(1)) if num_match else 0
+            chapters.append({"url": href, "name": name or f"Chapter {ch_num}", "number": ch_num})
+
+        return chapters
+
+    def _filter_chapters(self, chapters: list[dict], start: int, end: int) -> list[dict]:
+        filtered = [ch for ch in chapters if start <= ch["number"] <= end]
+        filtered.sort(key=lambda x: x["number"])
+        return filtered
+
+    async def _fetch_page_images(self, chapter_url: str) -> list[str]:
+        if chapter_url.startswith("/"):
+            chapter_url = f"{self.BASE_URL}{chapter_url}"
+
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            try:
+                resp = await client.get(chapter_url, headers=self.headers)
+                resp.raise_for_status()
+                html = resp.text
+            except httpx.HTTPStatusError as e:
+                raise VioletScansDownloadError(f"HTTP error fetching chapter: {e.response.status_code}")
+            except Exception as e:
+                raise VioletScansDownloadError(f"Failed to fetch chapter: {e}")
+
+        soup = BeautifulSoup(html, "html.parser")
+        images = []
+
+        for img in soup.select("div#readerarea img"):
+            src = (img.get("data-lazy-src") or img.get("data-src")
+                   or img.get("data-cfsrc") or img.get("src") or "").strip()
+            if not src:
+                continue
+            if src.startswith("//"):
+                src = "https:" + src
+            images.append(src)
+
+        if not images:
+            script_text = "\n".join(s.string or "" for s in soup.select("script"))
+            match = re.search(r'"images"\s*:\s*(\[.*?\])', script_text)
+            if match:
+                try:
+                    arr = json.loads(match.group(1))
+                    for item in arr:
+                        if isinstance(item, str) and item.strip():
+                            img_src = item.strip()
+                            if img_src.startswith("//"):
+                                img_src = "https:" + img_src
+                            images.append(img_src)
+                except json.JSONDecodeError:
+                    pass
+
+        return images
+
+    async def _download_image(self, session: aiohttp.ClientSession, url: str,
+                              output_path: Path, semaphore: asyncio.Semaphore) -> Optional[Path]:
+        async with semaphore:
+            for attempt in range(5):
+                try:
+                    async with session.get(url, headers=self.headers,
+                                          timeout=aiohttp.ClientTimeout(total=self.timeout)) as resp:
+                        if resp.status == 200:
+                            content = await resp.read()
+                            output_path.parent.mkdir(parents=True, exist_ok=True)
+                            output_path.write_bytes(content)
+                            return output_path
+                        elif resp.status >= 500:
+                            await asyncio.sleep(2 ** attempt)
+                        else:
+                            return None
+                except (aiohttp.ClientError, asyncio.TimeoutError):
+                    await asyncio.sleep(2 ** attempt)
+            return None
+
+    async def _download_images(self, image_urls: list[str], output_dir: Path) -> list[Path]:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        semaphore = asyncio.Semaphore(self.max_concurrent)
+        downloaded = []
+        async with aiohttp.ClientSession() as session:
+            tasks = []
+            for idx, img_url in enumerate(image_urls):
+                ext = ".jpg"
+                clean = img_url.split("?")[0]
+                if "." in clean.split("/")[-1]:
+                    ext = "." + clean.split("/")[-1].rsplit(".", 1)[-1]
+                output_path = output_dir / f"{idx + 1:03d}{ext}"
+                tasks.append(self._download_image(session, img_url, output_path, semaphore))
+            results = await asyncio.gather(*tasks)
+            for r in results:
+                if r is not None:
+                    downloaded.append(r)
+        return sorted(downloaded)
+
+    async def download_chapters(self, manga_url: str, start_chapter: int, end_chapter: int,
+                                output_dir: str, progress_callback: Optional[Callable] = None) -> dict:
+        output_path = Path(output_dir)
+        output_path.mkdir(parents=True, exist_ok=True)
+        slug = self._extract_slug(manga_url)
+        logger.info(f"[ VIOLETSCANS ] Fetching manga details for slug: {slug}")
+        if progress_callback:
+            await progress_callback("Fetching manga details...")
+        html = await self._fetch_manga_page(slug)
+        title = self._parse_title(html)
+        all_chapters = await self._fetch_chapters(slug, html)
+        if not all_chapters:
+            raise VioletScansDownloadError(f"No chapters found for {title}")
+        logger.info(f"[ VIOLETSCANS ] Found {len(all_chapters)} total chapters for '{title}'")
+        chapters = self._filter_chapters(all_chapters, start_chapter, end_chapter)
+        if not chapters:
+            raise VioletScansChapterNotFoundError(f"No chapters found in range {start_chapter}-{end_chapter}")
+        logger.info(f"[ VIOLETSCANS ] {len(chapters)} chapters to download")
+        chapter_paths = []
+        for idx, ch in enumerate(chapters):
+            chapter_num = ch["number"]
+            chapter_url = ch["url"]
+            chapter_dir = output_path / str(int(chapter_num))
+            chapter_dir.mkdir(parents=True, exist_ok=True)
+            if progress_callback:
+                await progress_callback(f"Chapter {chapter_num} ({idx + 1}/{len(chapters)}): Fetching pages...")
+            logger.info(f"[ VIOLETSCANS ] Downloading chapter {chapter_num}")
+            try:
+                image_urls = await self._fetch_page_images(chapter_url)
+            except VioletScansDownloadError as e:
+                logger.warning(f"[ VIOLETSCANS ] Skipping chapter {chapter_num}: {e}")
+                continue
+            if not image_urls:
+                logger.warning(f"[ VIOLETSCANS ] Chapter {chapter_num} has no pages, skipping")
+                continue
+            if progress_callback:
+                await progress_callback(f"Chapter {chapter_num} ({idx + 1}/{len(chapters)}): Downloading {len(image_urls)} images...")
+            downloaded = await self._download_images(image_urls, chapter_dir)
+            if downloaded:
+                chapter_paths.append(chapter_dir)
+                logger.info(f"[ VIOLETSCANS ] Chapter {chapter_num}: Downloaded {len(downloaded)} images")
+            else:
+                logger.warning(f"[ VIOLETSCANS ] Chapter {chapter_num}: No images downloaded")
+        return {"title": title, "chapter_paths": chapter_paths}

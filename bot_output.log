@@ -1,0 +1,33 @@
+2026-08-13 14:21:18 | INFO     | __main__ | Starting Manga Downloader Bot...
+2026-08-13 14:21:18 | INFO     | database.database | Database initialized
+2026-08-13 14:21:18 | INFO     | __main__ | Database initialized
+2026-08-13 14:21:18 | INFO     | __main__ | Bot is running. Press Ctrl+C to stop.
+2026-08-13 14:21:18 | INFO     | aiogram.dispatcher | Start polling
+2026-08-13 14:21:18 | INFO     | workers.worker | [WORKER] Worker started, waiting for jobs...
+2026-08-13 14:21:19 | INFO     | aiogram.dispatcher | Run polling for bot @ManhwaToolBot id=7727441584 - 'ManhwaTools'
+2026-08-13 14:21:20 | INFO     | aiogram.event | Update id=200144711 is handled. Duration 520 ms by bot id=7727441584
+2026-08-13 14:21:38 | INFO     | aiogram.event | Update id=200144712 is handled. Duration 282 ms by bot id=7727441584
+2026-08-13 14:21:40 | INFO     | aiogram.event | Update id=200144713 is handled. Duration 325 ms by bot id=7727441584
+2026-08-13 14:21:42 | INFO     | workers.queue | Job job_15f04587 added to queue for user 6528661206
+2026-08-13 14:21:42 | INFO     | workers.worker | [WORKER] Job received: job_15f04587
+2026-08-13 14:21:42 | INFO     | workers.worker | [WORKER] Starting job: job_15f04587 | User: 6528661206 | Chapters: 1-1
+2026-08-13 14:21:42 | INFO     | workers.worker | [WORKER] Status -> DOWNLOADING: job_15f04587
+2026-08-13 14:21:42 | INFO     | aiogram.event | Update id=200144714 is handled. Duration 190 ms by bot id=7727441584
+2026-08-13 14:21:42 | INFO     | workers.worker | [DOWNLOADER] Starting chapter download: https://comic.naver.com/webtoon/list?titleId=834391
+2026-08-13 14:21:45 | INFO     | httpx | HTTP Request: GET https://comic.naver.com/webtoon/list?titleId=834391 "HTTP/1.1 200 OK"
+2026-08-13 14:21:46 | INFO     | httpx | HTTP Request: GET https://comic.naver.com/webtoon/detail?titleId=834391&no=1 "HTTP/1.1 200 OK"
+2026-08-13 14:22:18 | INFO     | services.manga_downloader | Episode 1: 104/104 images downloaded
+2026-08-13 14:22:18 | INFO     | workers.worker | [DOWNLOADER] Download completed: 1 chapters
+2026-08-13 14:22:18 | INFO     | workers.worker | [WORKER] Status -> PROCESSING: job_15f04587
+2026-08-13 14:22:22 | INFO     | workers.worker | [PROCESSOR] Processing chapter: chapter_1
+2026-08-13 14:22:53 | INFO     | services.image_processor | Processed 1: 20 output files
+2026-08-13 14:22:53 | INFO     | workers.worker | [PROCESSOR] Processing completed: chapter_1 -> 20 output files
+2026-08-13 14:22:53 | INFO     | workers.worker | [WORKER] Status -> COMPRESSING: job_15f04587
+2026-08-13 14:22:54 | INFO     | workers.worker | [ZIP] Creating archive: chapter_1.zip
+2026-08-13 14:22:55 | INFO     | services.zip_manager | Created ZIP: storage\6528661206\job_15f04587\chapter_1.zip (33225938 bytes)
+2026-08-13 14:22:55 | INFO     | workers.worker | [ZIP] Archive created: chapter_1.zip (31.7 MB)
+2026-08-13 14:22:55 | INFO     | workers.worker | [WORKER] Status -> UPLOADING: job_15f04587
+2026-08-13 14:22:55 | INFO     | workers.worker | [TELEGRAM] Sending file to user: 6528661206
+2026-08-13 14:22:55 | INFO     | workers.worker | [WORKER] Status -> COMPLETED: job_15f04587
+2026-08-13 14:22:55 | INFO     | workers.worker | [WORKER] Job completed: job_15f04587 in 73.0s
+2026-08-13 14:24:38 | INFO     | aiogram.event | Update id=200144715 is handled. Duration 350 ms by bot id=7727441584

@@ -1,0 +1,17 @@
+.env
+storage/
+__pycache__/
+*.pyc
+*.pyo
+*.zip
+*.webp
+*.jpg
+*.jpeg
+*.png
+*.db
+*.sqlite
+*.sqlite3
+.venv/
+venv/
+.env.local
+.env.production
